@@ -10,7 +10,7 @@ class PROJECTOR_PT_projector_settings(Panel):
     bl_label = 'Projector'
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Projector"
+    bl_category = "Projector-Lux"
 
     def draw(self, context):
         layout = self.layout

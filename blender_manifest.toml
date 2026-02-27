@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 id = "projector"
 version = "2026.2.9"
-name = "Projector"
+name = "Projector-Lux"
 tagline = "Easy projector creation and modification for Blender"
 maintainer = "Jonas Schell"
 type = "add-on"

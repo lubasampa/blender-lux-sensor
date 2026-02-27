@@ -27,6 +27,22 @@ Load your own images or videos and set custom resolutions to match your projecti
 Quickly assign random colors to distinguish multiple projectors in your scene.
 ![Random Color](/.github/gifs/random_color.gif)
 
+## Lux Probe (Estimate)
+You can add a **Lux Probe** from `View3D > Sidebar > Projector > Lux Sensor`.
+
+How it works:
+* Creates a temporary white micro-plane at probe position.
+* Renders a small Cycles image and reads lighting from compositor.
+* Prefers `Diffuse Direct` pass (`DIRECT_ONLY`). If unavailable and mode allows, falls back to `Combined`.
+* Converts measured radiometric value to lux using:
+  * `E_rad (W/m^2) = pi * L`
+  * `lux = E_rad * efficacy_lm_per_w` (default `380 lm/W`)
+
+Notes:
+* Lux is an estimate, not a physical meter API from Blender.
+* Measurement is manual (`Measure Lux`) to avoid per-frame slowdown.
+* Global render/compositor settings are restored after each measurement.
+
 ## Note
 * works with Blender 2.8 and up
 
