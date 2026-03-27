@@ -7,14 +7,11 @@ from bpy.types import Operator, Panel, PropertyGroup
 from bpy_extras.view3d_utils import location_3d_to_region_2d
 from mathutils import Vector
 
-from .helper import ADDON_ID
-
-
-LUX_PROBE_TAG = ADDON_ID.format('lux_probe')
+LUX_SENSOR_TAG = 'lux_sensor_probe'
 
 
 def is_lux_probe(obj):
-    return bool(obj and obj.type == 'EMPTY' and obj.get(LUX_PROBE_TAG, False))
+    return bool(obj and obj.type == 'EMPTY' and obj.get(LUX_SENSOR_TAG, False))
 
 
 def get_lux_probes(context, only_selected=False):
@@ -329,8 +326,8 @@ class LuxProbeSettings(PropertyGroup):
     )
 
 
-class PROJECTOR_OT_add_lux_probe(Operator):
-    bl_idname = 'projector.add_lux_probe'
+class LUXSENSOR_OT_add_lux_probe(Operator):
+    bl_idname = 'lux_sensor.add_lux_probe'
     bl_label = 'Add Lux Probe'
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -343,13 +340,13 @@ class PROJECTOR_OT_add_lux_probe(Operator):
         probe = context.object
         probe.name = 'Lux Probe'
         probe.empty_display_size = 0.1
-        probe[LUX_PROBE_TAG] = True
+        probe[LUX_SENSOR_TAG] = True
         self.report({'INFO'}, f'Created Lux Probe: {probe.name}')
         return {'FINISHED'}
 
 
-class PROJECTOR_OT_measure_lux_selected(Operator):
-    bl_idname = 'projector.measure_lux_selected'
+class LUXSENSOR_OT_measure_lux_selected(Operator):
+    bl_idname = 'lux_sensor.measure_lux_selected'
     bl_label = 'Measure Lux (Selected)'
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -383,8 +380,8 @@ class PROJECTOR_OT_measure_lux_selected(Operator):
         return {'FINISHED'}
 
 
-class PROJECTOR_OT_measure_lux_all(Operator):
-    bl_idname = 'projector.measure_lux_all'
+class LUXSENSOR_OT_measure_lux_all(Operator):
+    bl_idname = 'lux_sensor.measure_lux_all'
     bl_label = 'Measure All Probes'
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -422,12 +419,12 @@ class PROJECTOR_OT_measure_lux_all(Operator):
         return {'FINISHED'}
 
 
-class PROJECTOR_PT_lux_sensor(Panel):
-    bl_idname = 'OBJECT_PT_projector_lux_sensor'
+class LUXSENSOR_PT_lux_sensor(Panel):
+    bl_idname = 'OBJECT_PT_lux_sensor'
     bl_label = 'Lux Sensor'
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'Projector-Lux'
+    bl_category = 'Lux Sensor'
 
     def draw(self, context):
         layout = self.layout
@@ -435,11 +432,11 @@ class PROJECTOR_PT_lux_sensor(Panel):
         layout.use_property_decorate = False
 
         row = layout.row(align=True)
-        row.operator('projector.add_lux_probe', icon='EMPTY_AXIS')
+        row.operator('lux_sensor.add_lux_probe', icon='EMPTY_AXIS')
 
         row = layout.row(align=True)
-        row.operator('projector.measure_lux_selected', icon='LIGHT')
-        row.operator('projector.measure_lux_all', icon='OUTLINER_OB_LIGHT')
+        row.operator('lux_sensor.measure_lux_selected', icon='LIGHT')
+        row.operator('lux_sensor.measure_lux_all', icon='OUTLINER_OB_LIGHT')
 
         selected = get_lux_probes(context, only_selected=True)
         if len(selected) == 1:
@@ -523,10 +520,10 @@ def _draw_lux_overlay():
 
 classes = (
     LuxProbeSettings,
-    PROJECTOR_OT_add_lux_probe,
-    PROJECTOR_OT_measure_lux_selected,
-    PROJECTOR_OT_measure_lux_all,
-    PROJECTOR_PT_lux_sensor,
+    LUXSENSOR_OT_add_lux_probe,
+    LUXSENSOR_OT_measure_lux_selected,
+    LUXSENSOR_OT_measure_lux_all,
+    LUXSENSOR_PT_lux_sensor,
 )
 
 
