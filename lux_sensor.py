@@ -1,4 +1,6 @@
 import math
+import os
+import tempfile
 from datetime import datetime
 
 import bpy
@@ -27,7 +29,66 @@ def _tag_view3d_redraw():
                 area.tag_redraw()
 
 
-def _create_probe_plane(context, probe):
+def _snapshot_measurement_visibility(scene, keep_objects):
+    state = {}
+    keep_ids = {obj.as_pointer() for obj in keep_objects if obj is not None}
+
+    for obj in scene.objects:
+        if obj.as_pointer() in keep_ids:
+            continue
+
+        obj_state = {
+            'hide_render': obj.hide_render,
+        }
+
+        for attr in (
+            'visible_camera',
+            'visible_diffuse',
+            'visible_glossy',
+            'visible_transmission',
+            'visible_volume_scatter',
+            'visible_shadow',
+        ):
+            if hasattr(obj, attr):
+                obj_state[attr] = getattr(obj, attr)
+
+        state[obj.name_full] = obj_state
+
+        if obj.type == 'LIGHT':
+            continue
+
+        obj.hide_render = True
+        if hasattr(obj, 'visible_camera'):
+            obj.visible_camera = False
+        if hasattr(obj, 'visible_diffuse'):
+            obj.visible_diffuse = False
+        if hasattr(obj, 'visible_glossy'):
+            obj.visible_glossy = False
+        if hasattr(obj, 'visible_transmission'):
+            obj.visible_transmission = False
+        if hasattr(obj, 'visible_volume_scatter'):
+            obj.visible_volume_scatter = False
+        if hasattr(obj, 'visible_shadow'):
+            obj.visible_shadow = False
+
+    return state
+
+
+def _restore_measurement_visibility(scene, state):
+    for obj_name, obj_state in state.items():
+        obj = scene.objects.get(obj_name)
+        if obj is None:
+            continue
+
+        obj.hide_render = obj_state['hide_render']
+        for attr, value in obj_state.items():
+            if attr == 'hide_render':
+                continue
+            if hasattr(obj, attr):
+                setattr(obj, attr, value)
+
+
+def _create_probe_plane(scene, probe):
     settings = probe.lux_probe_settings
     half = max(settings.probe_size_m * 0.5, 0.0005)
 
@@ -45,7 +106,7 @@ def _create_probe_plane(context, probe):
     mesh.update()
 
     plane = bpy.data.objects.new('_LuxProbeTempPlane', mesh)
-    context.scene.collection.objects.link(plane)
+    scene.collection.objects.link(plane)
     plane.matrix_world = probe.matrix_world.copy()
 
     mat = bpy.data.materials.new('_LuxProbeTempMat')
@@ -63,14 +124,14 @@ def _create_probe_plane(context, probe):
     return plane, mesh, mat
 
 
-def _create_probe_camera(context, probe):
+def _create_probe_camera(scene, probe):
     settings = probe.lux_probe_settings
     cam_data = bpy.data.cameras.new('_LuxProbeTempCamData')
     cam_data.type = 'ORTHO'
     cam_data.ortho_scale = max(settings.probe_size_m * 1.2, 0.01)
 
     cam_obj = bpy.data.objects.new('_LuxProbeTempCam', cam_data)
-    context.scene.collection.objects.link(cam_obj)
+    scene.collection.objects.link(cam_obj)
     cam_obj.matrix_world = probe.matrix_world.copy()
 
     normal = probe.matrix_world.to_3x3() @ Vector((0.0, 0.0, 1.0))
@@ -94,8 +155,65 @@ def _find_output_socket(node, candidates):
     return None
 
 
+def _resolve_compositor_scene(scene):
+    candidates = [scene]
+
+    original_scene = getattr(scene, 'original', None)
+    if original_scene is not None and original_scene not in candidates:
+        candidates.append(original_scene)
+
+    scene_name = getattr(scene, 'name', None)
+    if scene_name:
+        main_scene = bpy.data.scenes.get(scene_name)
+        if main_scene is not None and main_scene not in candidates:
+            candidates.append(main_scene)
+
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        if hasattr(candidate, 'use_nodes') and hasattr(candidate, 'node_tree'):
+            return candidate
+
+    return None
+
+
+def _resolve_render_scene(scene):
+    candidates = []
+
+    scene_name = getattr(scene, 'name', None)
+    if scene_name:
+        main_scene = bpy.data.scenes.get(scene_name)
+        if main_scene is not None:
+            candidates.append(main_scene)
+
+    original_scene = getattr(scene, 'original', None)
+    if original_scene is not None and original_scene not in candidates:
+        candidates.append(original_scene)
+
+    if scene not in candidates:
+        candidates.append(scene)
+
+    for candidate in candidates:
+        if candidate is not None and hasattr(candidate, 'render') and hasattr(candidate, 'collection'):
+            return candidate
+
+    return scene
+
+
+def _ensure_scene_node_tree(scene):
+    compositor_scene = _resolve_compositor_scene(scene)
+    if compositor_scene is None:
+        raise RuntimeError('No compositor-capable Scene data-block was found. Blender 5.1 alpha may be exposing a runtime Scene without compositor RNA.')
+
+    compositor_scene.use_nodes = True
+    node_tree = getattr(compositor_scene, 'node_tree', None)
+    if node_tree is None:
+        raise RuntimeError('Scene compositor node tree is unavailable in this Blender session.')
+    return compositor_scene, node_tree
+
+
 def _setup_temp_compositor(scene, mode):
-    node_tree = scene.node_tree
+    compositor_scene, node_tree = _ensure_scene_node_tree(scene)
     nodes = node_tree.nodes
     links = node_tree.links
 
@@ -128,14 +246,18 @@ def _setup_temp_compositor(scene, mode):
         link_mode = 'COMBINED_FALLBACK'
 
     nodes.active = viewer
-    return rlayers, viewer, old_active_name, link_mode
+    return compositor_scene, rlayers, viewer, old_active_name, link_mode
 
 
-def _cleanup_temp_compositor(scene, rlayers, viewer, old_active_name):
-    if not scene.use_nodes or scene.node_tree is None:
+def _cleanup_temp_compositor(compositor_scene, rlayers, viewer, old_active_name):
+    if compositor_scene is None:
         return
 
-    nodes = scene.node_tree.nodes
+    node_tree = getattr(compositor_scene, 'node_tree', None)
+    if not getattr(compositor_scene, 'use_nodes', False) or node_tree is None:
+        return
+
+    nodes = node_tree.nodes
     if old_active_name:
         prev_node = nodes.get(old_active_name)
         if prev_node is not None:
@@ -143,7 +265,7 @@ def _cleanup_temp_compositor(scene, rlayers, viewer, old_active_name):
 
     for node in (viewer, rlayers):
         try:
-            if node is not None and getattr(node, "id_data", None) == scene.node_tree:
+            if node is not None and getattr(node, "id_data", None) == node_tree:
                 nodes.remove(node)
         except (ReferenceError, RuntimeError):
             pass
@@ -166,6 +288,48 @@ def _calculate_luminance_avg(image):
     return acc / count if count else 0.0
 
 
+def _render_scene_to_temp_image(render_scene):
+    render = render_scene.render
+    image_settings = render.image_settings
+
+    state = {
+        'filepath': render.filepath,
+        'use_file_extension': render.use_file_extension,
+        'file_format': image_settings.file_format,
+        'color_mode': image_settings.color_mode,
+        'color_depth': image_settings.color_depth,
+        'exr_codec': getattr(image_settings, 'exr_codec', None),
+    }
+
+    try:
+        with tempfile.TemporaryDirectory(prefix='lux_sensor_') as tempdir:
+            filepath_no_ext = os.path.join(tempdir, 'lux_probe')
+            filepath = bpy.path.ensure_ext(filepath_no_ext, '.exr')
+            render.filepath = filepath_no_ext
+            render.use_file_extension = True
+            image_settings.file_format = 'OPEN_EXR'
+            image_settings.color_mode = 'RGB'
+            image_settings.color_depth = '32'
+            if hasattr(image_settings, 'exr_codec'):
+                image_settings.exr_codec = 'ZIP'
+
+            bpy.ops.render.render(write_still=True, use_viewport=False, scene=render_scene.name)
+
+            image = bpy.data.images.load(filepath, check_existing=False)
+            try:
+                return _calculate_luminance_avg(image)
+            finally:
+                bpy.data.images.remove(image)
+    finally:
+        render.filepath = state['filepath']
+        render.use_file_extension = state['use_file_extension']
+        image_settings.file_format = state['file_format']
+        image_settings.color_mode = state['color_mode']
+        image_settings.color_depth = state['color_depth']
+        if state['exr_codec'] is not None:
+            image_settings.exr_codec = state['exr_codec']
+
+
 def _get_viewer_image_after_render(existing_viewer_image_names):
     # Blender writes viewer output to an image datablock named like "Viewer Node".
     candidate_names = [img.name for img in bpy.data.images if img.name.startswith('Viewer Node')]
@@ -184,53 +348,70 @@ def measure_probe_lux(context, probe):
         return None, 'DISABLED', 'Probe is disabled.'
 
     scene = context.scene
-    view_layer = context.view_layer
+    render_scene = _resolve_render_scene(scene)
+    render_view_layer = render_scene.view_layers.get(context.view_layer.name)
+    if render_view_layer is None:
+        render_view_layer = render_scene.view_layers[0]
+    resolved_compositor_scene = _resolve_compositor_scene(render_scene)
 
     state = {
-        'engine': scene.render.engine,
-        'res_x': scene.render.resolution_x,
-        'res_y': scene.render.resolution_y,
-        'res_pct': scene.render.resolution_percentage,
-        'samples': getattr(scene.cycles, 'samples', None),
-        'camera': scene.camera,
-        'use_nodes': scene.use_nodes,
-        'pass_diffuse_direct': getattr(view_layer, 'use_pass_diffuse_direct', None),
+        'engine': render_scene.render.engine,
+        'res_x': render_scene.render.resolution_x,
+        'res_y': render_scene.render.resolution_y,
+        'res_pct': render_scene.render.resolution_percentage,
+        'samples': getattr(render_scene.cycles, 'samples', None),
+        'camera': render_scene.camera,
+        'use_nodes': render_scene.use_nodes,
+        'compositor_use_nodes': getattr(resolved_compositor_scene, 'use_nodes', render_scene.use_nodes) if resolved_compositor_scene is not None else render_scene.use_nodes,
+        'pass_diffuse_direct': getattr(render_view_layer, 'use_pass_diffuse_direct', None),
     }
 
     plane = mesh = mat = cam_obj = cam_data = None
     rlayers = viewer = old_active_name = None
+    compositor_scene = resolved_compositor_scene
+    visibility_state = {}
     mode_used = settings.mode
 
     try:
-        plane, mesh, mat = _create_probe_plane(context, probe)
-        cam_obj, cam_data = _create_probe_camera(context, probe)
+        plane, mesh, mat = _create_probe_plane(render_scene, probe)
+        cam_obj, cam_data = _create_probe_camera(render_scene, probe)
+        visibility_state = _snapshot_measurement_visibility(
+            render_scene,
+            keep_objects=(plane, cam_obj),
+        )
 
-        scene.render.engine = 'CYCLES'
-        scene.render.resolution_x = settings.resolution
-        scene.render.resolution_y = settings.resolution
-        scene.render.resolution_percentage = 100
+        render_scene.render.engine = 'CYCLES'
+        render_scene.render.resolution_x = settings.resolution
+        render_scene.render.resolution_y = settings.resolution
+        render_scene.render.resolution_percentage = 100
         if state['samples'] is not None:
-            scene.cycles.samples = settings.samples
+            render_scene.cycles.samples = settings.samples
 
-        scene.camera = cam_obj
+        render_scene.camera = cam_obj
 
-        scene.use_nodes = True
-        if hasattr(view_layer, 'use_pass_diffuse_direct'):
-            view_layer.use_pass_diffuse_direct = True
+        if hasattr(render_view_layer, 'use_pass_diffuse_direct'):
+            render_view_layer.use_pass_diffuse_direct = True
 
-        rlayers, viewer, old_active_name, linked_mode = _setup_temp_compositor(scene, settings.mode)
-        if linked_mode is None:
-            raise RuntimeError('Could not configure compositor outputs for lux measurement.')
-        mode_used = linked_mode
+        if compositor_scene is not None:
+            compositor_scene, rlayers, viewer, old_active_name, linked_mode = _setup_temp_compositor(render_scene, settings.mode)
+            if linked_mode is not None:
+                mode_used = linked_mode
+                existing_viewer_images = {img.name for img in bpy.data.images if img.name.startswith('Viewer Node')}
+                bpy.ops.render.render(write_still=False, use_viewport=False, scene=render_scene.name)
 
-        existing_viewer_images = {img.name for img in bpy.data.images if img.name.startswith('Viewer Node')}
-        bpy.ops.render.render(write_still=False, use_viewport=False)
+                viewer_image = _get_viewer_image_after_render(existing_viewer_images)
+                if viewer_image is not None:
+                    luminance = _calculate_luminance_avg(viewer_image)
+                else:
+                    luminance = _render_scene_to_temp_image(render_scene)
+                    mode_used = 'COMBINED_RENDER_FALLBACK'
+            else:
+                luminance = _render_scene_to_temp_image(render_scene)
+                mode_used = 'COMBINED_RENDER_FALLBACK'
+        else:
+            luminance = _render_scene_to_temp_image(render_scene)
+            mode_used = 'COMBINED_RENDER_FALLBACK'
 
-        viewer_image = _get_viewer_image_after_render(existing_viewer_images)
-        if viewer_image is None:
-            raise RuntimeError('Viewer image was not generated by compositor render.')
-
-        luminance = _calculate_luminance_avg(viewer_image)
         irradiance_w_m2 = math.pi * luminance
         lux = irradiance_w_m2 * settings.efficacy_lm_per_w
 
@@ -241,7 +422,8 @@ def measure_probe_lux(context, probe):
         return lux, mode_used, None
 
     finally:
-        _cleanup_temp_compositor(scene, rlayers, viewer, old_active_name)
+        _cleanup_temp_compositor(compositor_scene, rlayers, viewer, old_active_name)
+        _restore_measurement_visibility(render_scene, visibility_state)
 
         if cam_obj is not None:
             bpy.data.objects.remove(cam_obj, do_unlink=True)
@@ -254,16 +436,18 @@ def measure_probe_lux(context, probe):
         if mat is not None:
             bpy.data.materials.remove(mat, do_unlink=True)
 
-        scene.render.engine = state['engine']
-        scene.render.resolution_x = state['res_x']
-        scene.render.resolution_y = state['res_y']
-        scene.render.resolution_percentage = state['res_pct']
+        render_scene.render.engine = state['engine']
+        render_scene.render.resolution_x = state['res_x']
+        render_scene.render.resolution_y = state['res_y']
+        render_scene.render.resolution_percentage = state['res_pct']
         if state['samples'] is not None:
-            scene.cycles.samples = state['samples']
-        scene.camera = state['camera']
-        scene.use_nodes = state['use_nodes']
-        if state['pass_diffuse_direct'] is not None and hasattr(view_layer, 'use_pass_diffuse_direct'):
-            view_layer.use_pass_diffuse_direct = state['pass_diffuse_direct']
+            render_scene.cycles.samples = state['samples']
+        render_scene.camera = state['camera']
+        render_scene.use_nodes = state['use_nodes']
+        if compositor_scene is not None:
+            compositor_scene.use_nodes = state['compositor_use_nodes']
+        if state['pass_diffuse_direct'] is not None and hasattr(render_view_layer, 'use_pass_diffuse_direct'):
+            render_view_layer.use_pass_diffuse_direct = state['pass_diffuse_direct']
 
         _tag_view3d_redraw()
 
